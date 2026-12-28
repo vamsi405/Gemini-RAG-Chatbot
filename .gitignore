@@ -1,1 +1,16 @@
-..
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+data/*
+!data/.gitkeep
+
+*.log
+.DS_Store
+.idea/
+.vscode/
