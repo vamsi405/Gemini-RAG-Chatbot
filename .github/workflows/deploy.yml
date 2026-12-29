@@ -158,10 +158,7 @@ jobs:
             echo "Docker deployment completed!"
 
             docker compose -f "$COMPOSE_FILE" ps
-
-          EOF
-
-      
+       
       # Step 7: Verify chatbot health
       - name: Verify Chatbot
         env:
@@ -176,21 +173,9 @@ jobs:
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             "$EC2_USER@$EC2_HOST" \
-            'cd /home/ubuntu/projects/Gemini-RAG-Chatbot &&
-             echo "Checking chatbot health..." &&
-             for i in $(seq 1 12); do
-               if curl -fsS http://localhost:8501/_stcore/health -o /dev/null; then
-                 echo "SUCCESS: Chatbot is healthy!"
-                 exit 0
-               fi
-               echo "Waiting for chatbot..."
-               sleep 5
-             done
-             echo "Chatbot health check failed!"
-             docker compose ps
-             docker compose logs --tail=100
-             exit 1'
+            "curl -fsS http://localhost:8501/_stcore/health"
 
+          echo "Chatbot health check passed!"
           echo "Deployment verification completed successfully!"
 
 
