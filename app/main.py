@@ -36,12 +36,12 @@ from src.rag_pipeline import generate_answer
 # ==========================================
 
 st.set_page_config(
-    page_title="enterprise RAG Chatbot",
+    page_title="Enterprise RAG Chatbot",
     page_icon="🤖",
     layout="wide"
 )
 
-st.title("🤖 Enterprise RAG Chatbot")
+st.title("🤖 enterprise RAG Chatbot")
 
 st.write(
     "Upload your documents and ask questions "
