@@ -161,8 +161,7 @@ jobs:
 
           EOF
 
-      # Step 7: Verify chatbot health
-       
+      
       # Step 7: Verify chatbot health
       - name: Verify Chatbot
         env:
@@ -171,44 +170,29 @@ jobs:
         run: |
           set -e
 
-          echo "Connecting to EC2 for health check..."
+          echo "Connecting to EC2..."
 
           ssh -i ~/.ssh/github_actions \
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
-            "$EC2_USER@$EC2_HOST" 'bash -s' <<'REMOTE'
+            "$EC2_USER@$EC2_HOST" \
+            'cd /home/ubuntu/projects/Gemini-RAG-Chatbot &&
+             echo "Checking chatbot health..." &&
+             for i in $(seq 1 12); do
+               if curl -fsS http://localhost:8501/_stcore/health -o /dev/null; then
+                 echo "SUCCESS: Chatbot is healthy!"
+                 exit 0
+               fi
+               echo "Waiting for chatbot..."
+               sleep 5
+             done
+             echo "Chatbot health check failed!"
+             docker compose ps
+             docker compose logs --tail=100
+             exit 1'
 
-            cd /home/ubuntu/projects/Gemini-RAG-Chatbot
+          echo "Deployment verification completed successfully!"
 
-            echo "Checking Streamlit chatbot health..."
-
-            HEALTHY=0
-
-            for i in $(seq 1 12); do
-
-              if curl -fsS http://localhost:8501/_stcore/health -o /dev/null; then
-                HEALTHY=1
-                break
-              fi
-
-              echo "Waiting for chatbot..."
-              sleep 5
-
-            done
-
-            if [ "$HEALTHY" -eq 1 ]; then
-              echo "SUCCESS: Chatbot is healthy!"
-              exit 0
-            fi
-
-            echo "ERROR: Chatbot health check failed!"
-
-            docker compose ps
-            docker compose logs --tail=100
-
-            exit 1
-
-          REMOTE
 
           echo "Deployment verification completed successfully!"
 
