@@ -5,56 +5,98 @@ on:
   push:
     branches:
       - main
+
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: gemini-rag-production
+  group: gemini-rag-deployment
   cancel-in-progress: false
 
 jobs:
   deploy:
     name: Deploy to AWS EC2
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
-      # Step 1: Download source code from GitHub
-      - name: Checkout GitHub Repository
+
+      # Step 1: Checkout GitHub repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # Step 2: Install deployment utilities
-      - name: Install SSH and deployment tools
+      # Step 2: Install required tools
+      - name: Install SSH and Rsync
         run: |
           sudo apt-get update
           sudo apt-get install -y openssh-client rsync
 
-      # Step 3: Configure SSH authentication
+      # Step 3: Configure SSH
       - name: Configure SSH
         env:
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
           EC2_HOST: ${{ secrets.EC2_HOST }}
         run: |
+          set -e
+
+          echo "Checking SSH configuration..."
+
+          if [ -z "$EC2_SSH_KEY" ]; then
+            echo "EC2_SSH_KEY secret is missing"
+            exit 1
+          fi
+
+          if [ -z "$EC2_HOST" ]; then
+            echo "EC2_HOST secret is missing"
+            exit 1
+          fi
+
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
 
-          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/github_actions
+          chmod 600 ~/.ssh/github_actions
 
-          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+          echo "Validating SSH private key..."
+
+          ssh-keygen -y -f ~/.ssh/github_actions > /dev/null
+
+          echo "Adding EC2 host..."
+
+          ssh-keyscan -T 10 -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
           chmod 600 ~/.ssh/known_hosts
 
-      # Step 4: Transfer GitHub files to EC2
-      - name: Transfer Application Files to EC2
+          echo "SSH configured successfully!"
+
+      # Step 4: Test EC2 connection
+      - name: Test EC2 Connection
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
         run: |
+          set -e
+
+          ssh \
+            -i ~/.ssh/github_actions \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            "$EC2_USER@$EC2_HOST" \
+            "echo 'EC2 SSH connection successful'"
+
+      # Step 5: Transfer files from GitHub to EC2
+      - name: Transfer Application Files
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          set -e
+
           DEPLOY_PATH="/home/ubuntu/projects/Gemini-RAG-Chatbot"
 
-          ssh -i ~/.ssh/id_ed25519 \
+          ssh -i ~/.ssh/github_actions \
             "$EC2_USER@$EC2_HOST" \
             "mkdir -p $DEPLOY_PATH"
 
@@ -66,70 +108,95 @@ jobs:
             --exclude='venv/' \
             --exclude='__pycache__/' \
             --exclude='*.pyc' \
-            --exclude='chroma_db/' \
             --exclude='chroma/' \
+            --exclude='chroma_db/' \
             --exclude='vectorstore/' \
             --exclude='data/chroma/' \
             --exclude='data/chroma_db/' \
-            -e "ssh -i ~/.ssh/id_ed25519" \
+            -e "ssh -i ~/.ssh/github_actions -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
             ./ \
             "$EC2_USER@$EC2_HOST:$DEPLOY_PATH/"
 
-      # Step 5: Build and restart Docker application
-      - name: Build and Restart Chatbot
+          echo "Application files transferred successfully!"
+
+      # Step 6: Build and restart Docker application
+      - name: Build and Deploy Docker Application
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
         run: |
-          ssh -i ~/.ssh/id_ed25519 \
+          set -e
+
+          ssh -i ~/.ssh/github_actions \
+            -o IdentitiesOnly=yes \
             "$EC2_USER@$EC2_HOST" << 'EOF'
 
             set -e
 
             cd /home/ubuntu/projects/Gemini-RAG-Chatbot
 
-            echo "Validating Docker Compose configuration..."
-            docker compose config -q
+            if [ -f docker-compose.yml ]; then
+              COMPOSE_FILE=docker-compose.yml
+            elif [ -f compose.yaml ]; then
+              COMPOSE_FILE=compose.yaml
+            elif [ -f compose.yml ]; then
+              COMPOSE_FILE=compose.yml
+            else
+              echo "Docker Compose file not found!"
+              exit 1
+            fi
 
-            echo "Building latest application..."
-            docker compose build
+            echo "Validating Docker Compose..."
+            docker compose -f "$COMPOSE_FILE" config -q
 
-            echo "Restarting chatbot..."
-            docker compose up -d --remove-orphans
+            echo "Building updated chatbot..."
+            docker compose -f "$COMPOSE_FILE" build
 
-            echo "Checking containers..."
-            docker compose ps
+            echo "Starting chatbot..."
+            docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
 
-            echo "Deployment completed successfully!"
+            echo "Docker deployment completed!"
+
+            docker compose -f "$COMPOSE_FILE" ps
 
           EOF
 
-      # Step 6: Verify application response
-      - name: Verify Deployment
+      # Step 7: Verify chatbot health
+      - name: Verify Chatbot
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
         run: |
-          ssh -i ~/.ssh/id_ed25519 \
+          set -e
+
+          ssh -i ~/.ssh/github_actions \
+            -o IdentitiesOnly=yes \
             "$EC2_USER@$EC2_HOST" << 'EOF'
 
             set -e
 
-            echo "Checking chatbot application..."
+            echo "Checking chatbot health..."
 
             for i in $(seq 1 12); do
+
               if curl -fsS http://localhost:8501/_stcore/health; then
-                echo "Chatbot is healthy!"
+                echo ""
+                echo "Chatbot is running successfully!"
                 exit 0
               fi
 
               echo "Waiting for chatbot..."
               sleep 5
+
             done
 
             echo "Chatbot health check failed!"
-            docker compose -f \
-              /home/ubuntu/projects/Gemini-RAG-Chatbot/docker-compose.yml logs --tail=100
+
+            cd /home/ubuntu/projects/Gemini-RAG-Chatbot
+
+            docker compose ps
+            docker compose logs --tail=100
+
             exit 1
 
           EOF
