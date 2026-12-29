@@ -27,7 +27,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # Step 2: Install required tools
+      # Step 2: Install SSH and Rsync
       - name: Install SSH and Rsync
         run: |
           sudo apt-get update
@@ -59,7 +59,7 @@ jobs:
           printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/github_actions
           chmod 600 ~/.ssh/github_actions
 
-          echo "Validating SSH private key..."
+          echo "Validating private key..."
 
           ssh-keygen -y -f ~/.ssh/github_actions > /dev/null
 
@@ -71,7 +71,7 @@ jobs:
 
           echo "SSH configured successfully!"
 
-      # Step 4: Test EC2 connection
+      # Step 4: Test EC2 SSH connection
       - name: Test EC2 Connection
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -86,7 +86,7 @@ jobs:
             "$EC2_USER@$EC2_HOST" \
             "echo 'EC2 SSH connection successful'"
 
-      # Step 5: Transfer files from GitHub to EC2
+      # Step 5: Transfer GitHub files to EC2
       - name: Transfer Application Files
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -96,9 +96,14 @@ jobs:
 
           DEPLOY_PATH="/home/ubuntu/projects/Gemini-RAG-Chatbot"
 
+          echo "Creating deployment directory..."
+
           ssh -i ~/.ssh/github_actions \
+            -o IdentitiesOnly=yes \
             "$EC2_USER@$EC2_HOST" \
             "mkdir -p $DEPLOY_PATH"
+
+          echo "Transferring latest application files..."
 
           rsync -avz \
             --exclude='.git/' \
@@ -127,38 +132,43 @@ jobs:
         run: |
           set -e
 
+          echo "Starting Docker deployment on EC2..."
+
           ssh -i ~/.ssh/github_actions \
             -o IdentitiesOnly=yes \
-            "$EC2_USER@$EC2_HOST" << 'EOF'
+            -o StrictHostKeyChecking=yes \
+            "$EC2_USER@$EC2_HOST" \
+            'bash -s' <<'REMOTE'
+          set -e
 
-            set -e
+          cd /home/ubuntu/projects/Gemini-RAG-Chatbot
 
-            cd /home/ubuntu/projects/Gemini-RAG-Chatbot
+          if [ -f docker-compose.yml ]; then
+            COMPOSE_FILE=docker-compose.yml
+          elif [ -f compose.yaml ]; then
+            COMPOSE_FILE=compose.yaml
+          elif [ -f compose.yml ]; then
+            COMPOSE_FILE=compose.yml
+          else
+            echo "Docker Compose file not found!"
+            exit 1
+          fi
 
-            if [ -f docker-compose.yml ]; then
-              COMPOSE_FILE=docker-compose.yml
-            elif [ -f compose.yaml ]; then
-              COMPOSE_FILE=compose.yaml
-            elif [ -f compose.yml ]; then
-              COMPOSE_FILE=compose.yml
-            else
-              echo "Docker Compose file not found!"
-              exit 1
-            fi
+          echo "Validating Docker Compose..."
+          docker compose -f "$COMPOSE_FILE" config -q
 
-            echo "Validating Docker Compose..."
-            docker compose -f "$COMPOSE_FILE" config -q
+          echo "Building updated chatbot..."
+          docker compose -f "$COMPOSE_FILE" build
 
-            echo "Building updated chatbot..."
-            docker compose -f "$COMPOSE_FILE" build
+          echo "Starting updated chatbot..."
+          docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
 
-            echo "Starting chatbot..."
-            docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
+          echo "Checking Docker containers..."
+          docker compose -f "$COMPOSE_FILE" ps
 
-            echo "Docker deployment completed!"
+          echo "Docker deployment completed successfully!"
+          REMOTE
 
-            docker compose -f "$COMPOSE_FILE" ps
-       
       # Step 7: Verify chatbot health
       - name: Verify Chatbot
         env:
@@ -175,11 +185,6 @@ jobs:
             "$EC2_USER@$EC2_HOST" \
             "curl -fsS http://localhost:8501/_stcore/health"
 
+          echo ""
           echo "Chatbot health check passed!"
           echo "Deployment verification completed successfully!"
-
-
-          echo "Deployment verification completed successfully!"
-
-
-          EOF
